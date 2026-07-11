@@ -77,6 +77,17 @@ typedef struct
     uint32_t src;
 } rg_keymap_virt_t;
 
+// #define RG_GAMEPAD_TOUCH_MAP {{}, ...} to use a touch screen as a virtual gamepad.
+// Each entry describes a rectangular touch zone (in RG_SCREEN_WIDTH x RG_SCREEN_HEIGHT
+// coordinates, ie after rotation) that acts like a button, similar to on-screen controls
+// found in mobile games. Requires RG_TOUCH_DRIVER to be defined.
+typedef struct
+{
+    rg_key_t key;
+    int16_t x0, y0; // Top-left corner of the touch zone
+    int16_t x1, y1; // Bottom-right corner of the touch zone
+} rg_keymap_touch_t;
+
 // FIXME: Create a single unified keymap...
 // ...
 
@@ -98,3 +109,8 @@ rg_battery_t rg_input_read_battery(void);
 bool rg_input_read_gamepad_raw(uint32_t *out);
 bool rg_input_read_battery_raw(rg_battery_t *out);
 const char *rg_input_get_key_name(rg_key_t key);
+
+// Returns true if the screen is currently being touched, and sets *x/*y to the touch
+// coordinates (in RG_SCREEN_WIDTH x RG_SCREEN_HEIGHT space). Only available when
+// RG_TOUCH_DRIVER is defined by the target.
+bool rg_input_read_touch(int *x, int *y);
