@@ -32,6 +32,10 @@
 #include "targets/crokpocket/config.h"
 #elif defined(RG_TARGET_REDROID_GO)
 #include "targets/redroid-go/config.h"
+#elif defined(RG_TARGET_ESP32_S3_2_8_TOUCH)
+#include "targets/esp32-s3-2.8-touch/config.h"
+#elif defined(RG_TARGET_ESP32_32E_4_0_TOUCH)
+#include "targets/esp32-32e-4.0-touch/config.h"
 #else
 #warning "No target defined. Defaulting to ODROID-GO."
 #include "targets/odroid-go/config.h"

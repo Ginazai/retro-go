@@ -78,6 +78,8 @@ Retro-Go has five input drivers:
 
 You can combine any of them by defining the appropriate `RG_GAMEPAD_*_MAP` in your `config.h`. Refer to `rg_input.h` or other targets to see how configuration is done.
 
+Retro-Go also has a Touch driver, which lets a touchscreen act as a virtual gamepad (rectangular on-screen zones behave like buttons, similar to controls in a mobile game). To use it, define `RG_TOUCH_DRIVER` (`1` for an FT6336/FT6206-family I2C capacitive controller, `2` for an XPT2046 SPI resistive controller), the relevant `RG_GPIO_TOUCH_*`/`RG_TOUCH_*` pins and calibration constants, and `RG_GAMEPAD_TOUCH_MAP` with your button zones. See `esp32-s3-2.8-touch` (I2C/capacitive) or `esp32-32e-4.0-touch` (SPI/resistive) for working examples. Raw touch coordinates are also available to application code via `rg_input_read_touch()`.
+
 
 ### sdkconfig
 

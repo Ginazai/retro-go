@@ -15,6 +15,10 @@
 #include <SDL2/SDL.h>
 #endif
 
+#if defined(RG_GAMEPAD_TOUCH_MAP) && defined(ESP_PLATFORM)
+#include <driver/spi_master.h>
+#endif
+
 #if RG_BATTERY_DRIVER == 1
 #include <esp_adc_cal.h>
 static esp_adc_cal_characteristics_t adc_chars;
@@ -37,6 +41,12 @@ static rg_keymap_serial_t keymap_serial[] = RG_GAMEPAD_SERIAL_MAP;
 #endif
 #ifdef RG_GAMEPAD_VIRT_MAP
 static rg_keymap_virt_t keymap_virt[] = RG_GAMEPAD_VIRT_MAP;
+#endif
+#ifdef RG_GAMEPAD_TOUCH_MAP
+static rg_keymap_touch_t keymap_touch[] = RG_GAMEPAD_TOUCH_MAP;
+#if defined(ESP_PLATFORM) && RG_TOUCH_DRIVER == 2
+static spi_device_handle_t touch_spi_dev;
+#endif
 #endif
 static bool input_task_running = false;
 static uint32_t gamepad_state = -1; // _Atomic
@@ -65,6 +75,105 @@ static inline int adc_get_raw(adc_unit_t unit, adc_channel_t channel)
     return -1;
 }
 #endif
+
+#if defined(RG_GAMEPAD_TOUCH_MAP)
+// Fallbacks so targets don't have to define every single transform option
+#ifndef RG_TOUCH_PANEL_WIDTH
+#define RG_TOUCH_PANEL_WIDTH RG_SCREEN_WIDTH
+#endif
+#ifndef RG_TOUCH_PANEL_HEIGHT
+#define RG_TOUCH_PANEL_HEIGHT RG_SCREEN_HEIGHT
+#endif
+#ifndef RG_TOUCH_SWAP_XY
+#define RG_TOUCH_SWAP_XY 0
+#endif
+#ifndef RG_TOUCH_INVERT_X
+#define RG_TOUCH_INVERT_X 0
+#endif
+#ifndef RG_TOUCH_INVERT_Y
+#define RG_TOUCH_INVERT_Y 0
+#endif
+
+// Reads the raw panel coordinates from the touch controller.
+// Returns false when the screen isn't currently being touched.
+static bool touch_driver_read_raw(int *out_x, int *out_y)
+{
+#if !defined(ESP_PLATFORM)
+    return false;
+#elif RG_TOUCH_DRIVER == 1 // FT6336/FT6206 capacitive touch controller (I2C)
+    uint8_t data[5];
+    // Starting at reg 0x02: TD_STATUS, TOUCH1_XH, TOUCH1_XL, TOUCH1_YH, TOUCH1_YL
+    if (!rg_i2c_read(RG_TOUCH_I2C_ADDR, 0x02, &data, sizeof(data)))
+        return false;
+    if ((data[0] & 0x0F) == 0) // No touch points
+        return false;
+    *out_x = ((data[1] & 0x0F) << 8) | data[2];
+    *out_y = ((data[3] & 0x0F) << 8) | data[4];
+    return true;
+#elif RG_TOUCH_DRIVER == 2 // XPT2046 resistive touch controller (SPI)
+    if (gpio_get_level(RG_GPIO_TOUCH_IRQ) != 0) // Active low, high = not touched
+        return false;
+
+    uint8_t rx[3];
+    int raw_x = -1, raw_y = -1;
+
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const uint8_t cmd = pass == 0 ? 0xD0 : 0x90; // 0xD0 = Y, 0x90 = X (12-bit, differential)
+        spi_transaction_t trans = {
+            .length = 24,
+            .tx_data = {cmd, 0, 0},
+            .rx_buffer = rx,
+            .flags = SPI_TRANS_USE_TXDATA,
+        };
+        if (spi_device_polling_transmit(touch_spi_dev, &trans) != ESP_OK)
+            return false;
+        int value = ((rx[1] << 8) | rx[2]) >> 3; // 12-bit result
+        if (pass == 0)
+            raw_y = value;
+        else
+            raw_x = value;
+    }
+
+    if (raw_x < 0 || raw_y < 0)
+        return false;
+
+    // Linear calibration from raw ADC readings to panel pixel coordinates.
+    // These values usually need to be tuned per physical unit.
+    *out_x = (raw_x - RG_TOUCH_CAL_X0) * RG_TOUCH_PANEL_WIDTH / (RG_TOUCH_CAL_X1 - RG_TOUCH_CAL_X0);
+    *out_y = (raw_y - RG_TOUCH_CAL_Y0) * RG_TOUCH_PANEL_HEIGHT / (RG_TOUCH_CAL_Y1 - RG_TOUCH_CAL_Y0);
+    *out_x = RG_MAX(0, RG_MIN(RG_TOUCH_PANEL_WIDTH - 1, *out_x));
+    *out_y = RG_MAX(0, RG_MIN(RG_TOUCH_PANEL_HEIGHT - 1, *out_y));
+    return true;
+#else
+    #warning "RG_GAMEPAD_TOUCH_MAP is defined but RG_TOUCH_DRIVER is not supported!"
+    return false;
+#endif
+}
+
+// Reads the touch controller and applies the target's rotation/orientation transform,
+// returning coordinates in RG_SCREEN_WIDTH x RG_SCREEN_HEIGHT space.
+static bool touch_driver_read(int *out_x, int *out_y)
+{
+    int x, y;
+    if (!touch_driver_read_raw(&x, &y))
+        return false;
+
+#if RG_TOUCH_SWAP_XY
+    { int t = x; x = y; y = t; }
+#endif
+#if RG_TOUCH_INVERT_X
+    x = RG_SCREEN_WIDTH - 1 - x;
+#endif
+#if RG_TOUCH_INVERT_Y
+    y = RG_SCREEN_HEIGHT - 1 - y;
+#endif
+
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+    return true;
+}
+#endif // RG_GAMEPAD_TOUCH_MAP
 
 bool rg_input_read_battery_raw(rg_battery_t *out)
 {
@@ -196,6 +305,21 @@ bool rg_input_read_gamepad_raw(uint32_t *out)
         const rg_keymap_serial_t *mapping = &keymap_serial[i];
         if (((buttons >> mapping->num) & 1) == mapping->level)
             state |= mapping->key;
+    }
+#endif
+
+#if defined(RG_GAMEPAD_TOUCH_MAP)
+    {
+        int tx, ty;
+        if (touch_driver_read(&tx, &ty))
+        {
+            for (size_t i = 0; i < RG_COUNT(keymap_touch); ++i)
+            {
+                const rg_keymap_touch_t *mapping = &keymap_touch[i];
+                if (tx >= mapping->x0 && tx <= mapping->x1 && ty >= mapping->y0 && ty <= mapping->y1)
+                    state |= mapping->key;
+            }
+        }
     }
 #endif
 
@@ -334,6 +458,50 @@ void rg_input_init(void)
     UPDATE_GLOBAL_MAP(keymap_serial);
 #endif
 
+#if defined(RG_GAMEPAD_TOUCH_MAP)
+    RG_LOGI("Initializing TOUCH gamepad driver...");
+#if RG_TOUCH_DRIVER == 1 // FT6336/FT6206 (I2C)
+    rg_i2c_init();
+#ifdef RG_GPIO_TOUCH_RST
+    gpio_set_direction(RG_GPIO_TOUCH_RST, GPIO_MODE_OUTPUT);
+    gpio_set_level(RG_GPIO_TOUCH_RST, 0);
+    rg_usleep(10 * 1000);
+    gpio_set_level(RG_GPIO_TOUCH_RST, 1);
+    rg_usleep(50 * 1000);
+#endif
+#ifdef RG_GPIO_TOUCH_IRQ
+    gpio_set_direction(RG_GPIO_TOUCH_IRQ, GPIO_MODE_INPUT);
+#endif
+#elif RG_TOUCH_DRIVER == 2 // XPT2046 (SPI, shares the LCD bus)
+    {
+        const spi_bus_config_t buscfg = {
+            .miso_io_num = RG_GPIO_LCD_MISO,
+            .mosi_io_num = RG_GPIO_LCD_MOSI,
+            .sclk_io_num = RG_GPIO_LCD_CLK,
+            .quadwp_io_num = -1,
+            .quadhd_io_num = -1,
+        };
+        esp_err_t ret = spi_bus_initialize(RG_SCREEN_HOST, &buscfg, SPI_DMA_CH_AUTO);
+        RG_ASSERT(ret == ESP_OK || ret == ESP_ERR_INVALID_STATE, "spi_bus_initialize (touch) failed.");
+
+        const spi_device_interface_config_t devcfg = {
+            .clock_speed_hz = 1 * 1000 * 1000, // XPT2046 is slow, keep it well under its max (~2MHz)
+            .mode = 0,
+            .spics_io_num = RG_GPIO_TOUCH_CS,
+            .queue_size = 1,
+            .flags = SPI_DEVICE_NO_DUMMY,
+        };
+        ret = spi_bus_add_device(RG_SCREEN_HOST, &devcfg, &touch_spi_dev);
+        RG_ASSERT(ret == ESP_OK, "spi_bus_add_device (touch) failed.");
+    }
+#ifdef RG_GPIO_TOUCH_IRQ
+    gpio_set_direction(RG_GPIO_TOUCH_IRQ, GPIO_MODE_INPUT);
+#endif
+#else
+    #warning "RG_GAMEPAD_TOUCH_MAP is defined but RG_TOUCH_DRIVER is not supported!"
+#endif
+    UPDATE_GLOBAL_MAP(keymap_touch);
+#endif
 
 #if RG_BATTERY_DRIVER == 1 /* ADC */
     RG_LOGI("Initializing ADC battery driver...");
@@ -405,6 +573,15 @@ bool rg_input_wait_for_key(rg_key_t mask, bool pressed, int timeout_ms)
 rg_battery_t rg_input_read_battery(void)
 {
     return battery_state;
+}
+
+bool rg_input_read_touch(int *x, int *y)
+{
+#if defined(RG_GAMEPAD_TOUCH_MAP)
+    return touch_driver_read(x, y);
+#else
+    return false;
+#endif
 }
 
 const char *rg_input_get_key_name(rg_key_t key)
