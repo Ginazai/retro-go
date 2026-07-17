@@ -1,5 +1,7 @@
 #if defined(RG_TARGET_BRUTZELBOY)
 #include "targets/brutzelboy/config.h"
+#elif defined(RG_TARGET_HOSYOND_S3)
+#include "targets/hosyond-s3/config.h"
 #elif defined(RG_TARGET_ODROID_GO)
 #include "targets/odroid-go/config.h"
 #elif defined(RG_TARGET_MRGC_G32)
